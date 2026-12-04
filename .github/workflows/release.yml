@@ -65,3 +65,46 @@ jobs:
         with:
           files: guppy-*
           body_path: notes.md
+
+  pkgbuild:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Update packaging/arch/PKGBUILD to the new release
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#v}"
+          cd packaging/arch
+          curl -fsSL -o src.tar.gz "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
+          src_sum=$(sha256sum src.tar.gz | cut -d' ' -f1)
+          desktop_sum=$(sha256sum guppy.desktop | cut -d' ' -f1)
+          rm src.tar.gz
+          sed -i -e "s/^pkgver=.*/pkgver=${v}/" -e "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+          # sha256sums lists the source tarball first, then guppy.desktop
+          awk -v a="$src_sum" -v b="$desktop_sum" '
+            /^sha256sums=\(/ { print "sha256sums=('\''" a "'\''"; print "            '\''" b "'\'')"; skip = 1; next }
+            skip && /\)/ { skip = 0; next }
+            skip { next }
+            { print }
+          ' PKGBUILD > PKGBUILD.new
+          mv PKGBUILD.new PKGBUILD
+          bash -n PKGBUILD
+          git diff --stat
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "PKGBUILD already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "packaging: update PKGBUILD to ${GITHUB_REF_NAME}"
+          for i in 1 2 3; do
+            git push origin HEAD && exit 0
+            git pull --rebase origin "${{ github.event.repository.default_branch }}"
+          done
+          exit 1
