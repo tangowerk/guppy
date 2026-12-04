@@ -1,0 +1,52 @@
+# Maintainer: tangowerk <254331885+tangowerk@users.noreply.github.com>
+pkgname=guppy
+pkgver=0.5.2
+pkgrel=1
+pkgdesc="A fast two-pane file manager in the spirit of Norton Commander, written in Rust"
+arch=('x86_64' 'aarch64')
+url="https://github.com/tangowerk/guppy"
+license=('MIT' 'OFL-1.1')
+# libxkbcommon, wayland and vulkan-icd-loader are loaded at runtime via dlopen (winit/wgpu).
+depends=('glibc' 'libgcc' 'hicolor-icon-theme' 'libxkbcommon' 'wayland' 'vulkan-icd-loader')
+makedepends=('cargo')
+optdepends=('poppler: PDF preview'
+            'ffmpeg: video frames, audio tags and covers'
+            'imagemagick: HEIC, AVIF, RAW, PSD previews'
+            'libarchive: 7z, rar and iso archives (bsdtar)'
+            'git: git status in the list'
+            'zoxide: jump to folders used in the shell')
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        'guppy.desktop')
+sha256sums=('944dc9b1780a682e03fcb9f53b8d2e41832ea409adbf74be13b7f1421342d457'
+            '5a0d6831eb30ece7d81e7e5e995c0cc343478839895c2e44bcfe89dc42e7d37c')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/guppy-app "$pkgdir/usr/bin/guppy"
+  ln -s guppy "$pkgdir/usr/bin/guppy-app"
+  install -Dm644 assets/guppy.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/guppy.svg"
+  install -Dm644 "$srcdir/guppy.desktop" "$pkgdir/usr/share/applications/guppy.desktop"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 crates/guppy-app/fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

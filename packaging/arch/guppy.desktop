@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Guppy
+GenericName=File Manager
+Comment=Two-pane file manager
+Exec=guppy
+Icon=guppy
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+StartupWMClass=guppy

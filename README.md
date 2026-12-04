@@ -96,6 +96,13 @@ target/release/guppy-app
 
 That gives you a single binary of about 15 MB; nothing else needs to be installed next to it.
 
+On Arch Linux, `packaging/arch` holds a PKGBUILD that builds the latest release as a package
+with a menu entry and icon:
+
+```
+cd packaging/arch && makepkg -si
+```
+
 ## Keys
 
 F1 shows all of them inside the app. The ones you'll use most:
