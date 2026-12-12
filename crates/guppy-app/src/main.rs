@@ -55,6 +55,52 @@ fn mix(a: Color, b: Color, k: f32) -> Color {
     Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: a.a + (b.a - a.a) * k }
 }
 
+/// The first command-line argument as (folder, file in it): a path or a `file://` URI.
+fn start_path() -> Option<(PathBuf, Option<PathBuf>)> {
+    let arg = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with('-'))?;
+    let path = path_of(&arg.to_string_lossy())?;
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    if path.is_dir() {
+        Some((path, None))
+    } else {
+        let dir = path.parent().filter(|d| d.is_dir())?.to_path_buf();
+        Some((dir, Some(path)))
+    }
+}
+
+/// A path from an argument: plain, or a `file://` URI (percent-decoded).
+fn path_of(arg: &str) -> Option<PathBuf> {
+    let Some(rest) = arg.strip_prefix("file://") else { return Some(PathBuf::from(arg)) };
+    // file://host/path: only the local host.
+    let rest = match rest.find('/') {
+        Some(0) => rest,
+        Some(i) if matches!(&rest[..i], "localhost") => &rest[i..],
+        _ => return None,
+    };
+    let b = rest.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+    }
+    #[cfg(not(unix))]
+    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+}
+
 /// Process start, for `GUPPY_BENCH`.
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -1048,9 +1094,22 @@ impl Guppy {
         } else if g.config.start.help && std::env::var_os("GUPPY_SCREENSHOT").is_none() {
             g.dialog = Some(Dialog::Help { startup: true });
         }
+        // A folder or file given on the command line (`guppy %U` from the desktop file, so
+        // xdg-open and file choosers can open folders here): the left pane shows it, a file's
+        // folder with the cursor on the file.
+        let opened = start_path();
         for side in 0..2 {
             let path = g.panes[side].path.clone();
-            g.load(side, path, After::Start);
+            match &opened {
+                Some((dir, file)) if side == 0 => {
+                    let mut pane = Pane::new(dir.clone(), Self::pane_id(0));
+                    pane.sort = sort;
+                    g.panes[0] = pane;
+                    g.active = 0;
+                    g.load(0, dir.clone(), file.clone().map_or(After::Start, After::Parent));
+                }
+                _ => g.load(side, path, After::Start),
+            }
         }
         // Developer aid: preset input, e.g. `GUPPY_QUERY=~gu`.
         if let Ok(q) = std::env::var("GUPPY_QUERY") {
@@ -5204,6 +5263,15 @@ fn save_ppm(path: &std::ffi::OsStr, shot: &iced::window::Screenshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_paths_from_uris() {
+        assert_eq!(path_of("/home/user/a b"), Some(PathBuf::from("/home/user/a b")));
+        assert_eq!(path_of("file:///home/user/a%20b/%C3%BC.txt"), Some(PathBuf::from("/home/user/a b/ü.txt")));
+        assert_eq!(path_of("file://localhost/tmp"), Some(PathBuf::from("/tmp")));
+        assert_eq!(path_of("file://otherhost/tmp"), None);
+        assert_eq!(path_of("file:///tmp/100%"), Some(PathBuf::from("/tmp/100%")));
+    }
 
     #[test]
     fn cut_middle_keeps_the_end() {

@@ -19,7 +19,7 @@ options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         'guppy.desktop')
 sha256sums=('dd6c218c5ee2b9e9567afcd19be5aa26c40ffd06adcd167e9541ab8f33054a66'
-            '5a0d6831eb30ece7d81e7e5e995c0cc343478839895c2e44bcfe89dc42e7d37c')
+            '28db8613ba71ff119f5b653193b39293a83e27bf26d25972ccd484a18b5ff353')
 
 prepare() {
   cd "$pkgname-$pkgver"
