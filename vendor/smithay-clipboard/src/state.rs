@@ -60,6 +60,9 @@ pub struct State {
 
     data_sources: Vec<CopyPasteSource>,
     data_selection_content: Rc<[u8]>,
+    /// Guppy: clipboard contents by mime type, set by `store_offers`; takes
+    /// the place of `data_selection_content` until the next text store.
+    data_offers: Option<Rc<[(String, Rc<[u8]>)]>>,
 
     /// Guppy: the latest button press (seat, serial, surface), to start a drag from.
     last_press: Option<(ObjectId, u32, WlSurface)>,
@@ -102,6 +105,7 @@ impl State {
             primary_sources: Vec::new(),
             data_device_manager_state,
             data_sources: Vec::new(),
+            data_offers: None,
             last_press: None,
             drag_source: None,
             latest_seat: None,
@@ -130,6 +134,7 @@ impl State {
             SelectionTarget::Clipboard => {
                 let mgr = self.data_device_manager_state.as_ref()?;
                 self.data_selection_content = contents;
+                self.data_offers = None;
                 let source =
                     mgr.create_copy_paste_source(&self.queue_handle, ALLOWED_MIME_TYPES.iter());
                 source.set_selection(seat.data_device.as_ref().unwrap(), seat.latest_serial);
@@ -259,7 +264,11 @@ impl State {
             SelectionTarget::Clipboard => self.data_selection_content.clone(),
             SelectionTarget::Primary => self.primary_selection_content.clone(),
         };
+        self.write_async(write_pipe, contents);
+    }
 
+    /// Writes `contents` to the pipe from the event loop, without blocking it.
+    fn write_async(&mut self, write_pipe: WritePipe, contents: Rc<[u8]>) {
         let mut written = 0;
         let _ = self.loop_handle.insert_source(write_pipe, move |_, file, _| {
             let file = unsafe { file.get_mut() };
@@ -274,6 +283,57 @@ impl State {
                     Err(_) => break PostAction::Remove,
                 }
             }
+        });
+    }
+}
+
+impl State {
+    /// Guppy: puts `offers` (mime type, contents) on the clipboard. Like
+    /// `store_selection`, it needs keyboard focus.
+    pub fn store_offers(&mut self, offers: Vec<(String, Vec<u8>)>) -> Option<()> {
+        let latest = self.latest_seat.as_ref()?;
+        let seat = self.seats.get_mut(latest)?;
+        if !seat.has_focus {
+            return None;
+        }
+        let mgr = self.data_device_manager_state.as_ref()?;
+        let offers: Rc<[(String, Rc<[u8]>)]> = offers.into_iter().map(|(m, d)| (m, Rc::from(d))).collect();
+        let source = mgr.create_copy_paste_source(&self.queue_handle, offers.iter().map(|(m, _)| m.as_str()));
+        source.set_selection(seat.data_device.as_ref()?, seat.latest_serial);
+        self.data_offers = Some(offers);
+        self.data_sources.push(source);
+        Some(())
+    }
+
+    /// Guppy: reads the clipboard in the first of `mimes` it offers and sends
+    /// the result (or `None`) to `reply`.
+    pub fn load_mime(&mut self, mimes: &[String], reply: std::sync::mpsc::Sender<Option<(String, Vec<u8>)>>) {
+        let offer = self
+            .latest_seat
+            .as_ref()
+            .and_then(|s| self.seats.get(s))
+            .filter(|s| s.has_focus)
+            .and_then(|s| s.data_device.as_ref())
+            .and_then(|d| d.data().selection_offer());
+        let Some(offer) = offer else {
+            let _ = reply.send(None);
+            return;
+        };
+        let mime = offer.with_mime_types(|offered| mimes.iter().find(|m| offered.contains(m)).cloned());
+        let Some(mime) = mime else {
+            let _ = reply.send(None);
+            return;
+        };
+        let Ok(mut pipe) = offer.receive(mime.clone()) else {
+            let _ = reply.send(None);
+            return;
+        };
+        // Our own source is served by this thread (the event loop flushes the
+        // request before it sleeps), so read on another one.
+        std::thread::spawn(move || {
+            let mut data = Vec::new();
+            let ok = pipe.read_to_end(&mut data).is_ok();
+            let _ = reply.send(ok.then_some((mime, data)));
         });
     }
 }
@@ -516,6 +576,13 @@ impl DataSourceHandler for State {
                     .into_bytes()
             };
             let _ = write_pipe.write_all(&data);
+            return;
+        }
+        if let Some(offers) = self.data_offers.clone() {
+            let Some((_, data)) = offers.iter().find(|(m, _)| *m == mime) else { return };
+            if set_non_blocking(write_pipe.as_raw_fd()).is_ok() {
+                self.write_async(write_pipe, data.clone());
+            }
             return;
         }
         self.send_request(SelectionTarget::Clipboard, write_pipe, mime)

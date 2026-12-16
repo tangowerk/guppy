@@ -60,8 +60,10 @@ pub(crate) fn set_sender(s: sctk::reexports::calloop::channel::Sender<crate::wor
 /// it while the mouse button that started the drag is still held. Returns
 /// false when there is no Wayland clipboard to do it.
 pub fn start_drag(uri_list: String) -> bool {
-    SENDER
-        .get()
-        .and_then(|s| s.lock().ok())
-        .is_some_and(|s| s.send(crate::worker::Command::StartDrag(uri_list)).is_ok())
+    send(crate::worker::Command::StartDrag(uri_list))
+}
+
+/// Sends a command to the clipboard thread; false when there is none.
+pub(crate) fn send(c: crate::worker::Command) -> bool {
+    SENDER.get().and_then(|s| s.lock().ok()).is_some_and(|s| s.send(c).is_ok())
 }

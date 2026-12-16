@@ -26,7 +26,6 @@ pub fn spawn(
 }
 
 /// Clipboard worker thread command.
-#[derive(Eq, PartialEq)]
 pub enum Command {
     /// Store data to a clipboard.
     Store(String),
@@ -38,6 +37,10 @@ pub enum Command {
     LoadPrimary,
     /// Guppy: start dragging files (`text/uri-list`) out of the window.
     StartDrag(String),
+    /// Guppy: put these (mime type, contents) on the clipboard.
+    StoreOffers(Vec<(String, Vec<u8>)>),
+    /// Guppy: read the clipboard in the first of these mime types it offers.
+    LoadMime(Vec<String>, std::sync::mpsc::Sender<Option<(String, Vec<u8>)>>),
     /// Shutdown the worker.
     Exit,
 }
@@ -88,6 +91,10 @@ fn worker_impl(
                             .send(Err(Error::other("requested selection is not supported")));
                     },
                     Command::StartDrag(uris) => state.start_drag(uris),
+                    Command::StoreOffers(offers) => {
+                        state.store_offers(offers);
+                    },
+                    Command::LoadMime(mimes, reply) => state.load_mime(&mimes, reply),
                     Command::Exit => state.exit = true,
                 }
             }

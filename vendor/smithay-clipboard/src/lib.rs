@@ -16,6 +16,8 @@ mod dnd;
 mod mime;
 
 pub use dnd::{DndEvent, set_dnd_hook, start_drag};
+pub use selection::{load_mime, store_offers};
+mod selection;
 mod state;
 mod worker;
 

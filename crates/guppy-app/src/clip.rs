@@ -3,6 +3,10 @@
 //! and the plain paths. Windows: a file list plus "Preferred DropEffect", like
 //! Explorer. macOS: file URLs like Finder; Finder has no "cut", so Guppy
 //! remembers its own cut.
+//!
+//! On Wayland the data-control protocols come first (the clipboard outlives the
+//! copy and works without focus). Compositors that keep them from ordinary apps
+//! (luneo-wm) or lack them (GNOME) get the window's own `wl_data_device`.
 
 #[cfg(not(target_os = "linux"))]
 pub use other::{get, put};
@@ -21,6 +25,11 @@ use wl_clipboard_rs::paste::{self, ClipboardType, Seat};
 const GNOME: &str = "x-special/gnome-copied-files";
 #[cfg(target_os = "linux")]
 const URI_LIST: &str = "text/uri-list";
+/// What the `wl_data_device` fallback offers for plain text, as wl-clipboard does.
+#[cfg(target_os = "linux")]
+const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+#[cfg(target_os = "linux")]
+const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(target_os = "linux")]
 /// Puts files on the clipboard; `cut` marks them to be moved on paste.
@@ -41,17 +50,36 @@ pub fn put(paths: &[PathBuf], cut: bool) -> Result<(), String> {
         },
     ];
 
-    copy::Options::new().copy_multi(sources).map_err(|e| e.to_string())
+    match copy::Options::new().copy_multi(sources) {
+        Err(copy::Error::MissingProtocol { .. }) => put_device(paths, &uris, cut),
+        r => r.map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// `put` through the window's own `wl_data_device` (see the module docs).
+fn put_device(paths: &[PathBuf], uris: &[String], cut: bool) -> Result<(), String> {
+    let plain = paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n").into_bytes();
+    let mut offers: Vec<(String, Vec<u8>)> = TEXT_MIMES.iter().map(|m| (m.to_string(), plain.clone())).collect();
+    offers.push((URI_LIST.into(), uris.iter().map(|u| format!("{u}\r\n")).collect::<String>().into_bytes()));
+    offers.push((GNOME.into(), format!("{}\n{}", if cut { "cut" } else { "copy" }, uris.join("\n")).into_bytes()));
+    if smithay_clipboard::store_offers(offers) { Ok(()) } else { Err("there is no Wayland clipboard".into()) }
 }
 
 #[cfg(target_os = "linux")]
 /// Files on the clipboard and whether they were cut; `None` if it holds no files.
 pub fn get() -> Option<(Vec<PathBuf>, bool)> {
-    let read = |mime: &str| {
-        let (mut pipe, _) = paste::get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(mime)).ok()?;
-        let mut s = String::new();
-        pipe.read_to_string(&mut s).ok()?;
-        Some(s)
+    let read = |mime: &str| match paste::get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(mime)) {
+        Ok((mut pipe, _)) => {
+            let mut s = String::new();
+            pipe.read_to_string(&mut s).ok()?;
+            Some(s)
+        }
+        Err(paste::Error::MissingProtocol { .. }) => {
+            let (_, data) = smithay_clipboard::load_mime(&[mime], PASTE_TIMEOUT)?;
+            String::from_utf8(data).ok()
+        }
+        Err(_) => None,
     };
     let (cut, list) = match read(GNOME) {
         Some(s) => {
